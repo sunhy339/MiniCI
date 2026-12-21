@@ -51,7 +51,7 @@ function runView(run) {
   return run;
 }
 
-export function createRouter({ manager, broker, publicDir = path.resolve('src/public'), staticRoot = publicDir } = {}) {
+export function createRouter({ manager, broker, subscribeManager, publicDir = path.resolve('src/public'), staticRoot = publicDir } = {}) {
   if (!manager) throw new Error('manager is required');
   const serveStatic = async (request, response, pathname) => {
     let relative = pathname === '/' ? 'index.html' : pathname.slice(1);
@@ -71,30 +71,46 @@ export function createRouter({ manager, broker, publicDir = path.resolve('src/pu
     if (!run) throw apiError('NOT_FOUND', 'Run not found');
     response.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
     response.flushHeaders?.();
-    const send = (frame) => { if (!response.writableEnded) writeSseFrame(response, frame); };
     const after = parseLastEventId(request);
-    const history = broker?.getHistory(runId, after) ?? [];
-    if (history.length) history.forEach(send);
+    const releaseManager = subscribeManager?.(runId);
+    const removeBroker = broker?.subscribe(runId, response);
+    const send = removeBroker?.send ?? (frame => { if (!response.writableEnded) writeSseFrame(response, frame); });
+    const persisted = typeof manager.eventsSince === 'function' ? manager.eventsSince(runId, after) : null;
+    const brokerHistory = broker?.getHistory(runId, after) ?? [];
+    const history = persisted?.length ? persisted.map(frame => ({ id: frame.id, event: frame.type ?? frame.event, data: frame.data })) : brokerHistory;
+    const historyComplete = !persisted || persisted.length === 0 || persisted[0].id <= after + 1;
+    if (history.length && historyComplete) history.forEach(send);
     else {
       const snapshot = runView(run);
       const timestamp = new Date().toISOString();
-      const frames = [];
-      frames.push({ event: 'run_status', data: { runId, status: snapshot.status, timestamp, replay: after > 0 } });
+      const replay = after > 0 || Boolean(persisted?.length);
+      let nextId = Math.max(after, snapshot.eventSeq ?? 0) + 1;
+      const frame = (event, data) => ({ id: nextId++, event, data: { ...data, replay } });
+      const frames = [frame('run_status', { runId, status: snapshot.status, timestamp })];
       for (const node of snapshot.nodes ?? []) {
-        frames.push({ event: 'node_status', data: { runId, nodeId: node.id, status: node.status, attempt: node.attempt ?? 0, timestamp, error: node.error ?? null, exitCode: node.exitCode ?? null, reused: Boolean(node.reused), replay: after > 0 } });
-        for (const log of node.logs ?? []) frames.push({ event: 'node_log', data: { runId, nodeId: node.id, ...log, replay: after > 0 } });
+        frames.push(frame('node_status', { runId, nodeId: node.id, status: node.status, attempt: node.attempt ?? 0, timestamp, error: node.error ?? null, exitCode: node.exitCode ?? null, reused: Boolean(node.reused) }));
+        for (const log of node.logs ?? []) frames.push(frame('node_log', { runId, nodeId: node.id, ...log }));
       }
-      if (['succeeded', 'failed', 'cancelled'].includes(snapshot.status)) frames.push({ event: 'run_done', data: { runId, status: snapshot.status, finishedAt: snapshot.finishedAt, replay: after > 0 } });
-      for (const frame of frames) send(broker?.publish ? broker.publish(runId, frame.event, frame.data) : { id: 0, ...frame });
+      if (['succeeded', 'failed', 'cancelled'].includes(snapshot.status)) frames.push(frame('run_done', { runId, status: snapshot.status, finishedAt: snapshot.finishedAt }));
+      frames.forEach(send);
       if (['succeeded', 'failed', 'cancelled'].includes(snapshot.status)) {
+        removeBroker?.();
+        releaseManager?.();
         response.end();
         return;
       }
     }
-    subscribeManager?.(runId);
-    const remove = broker?.subscribe(runId, { send, once: (event, callback) => response.once(event, callback) });
     const heartbeat = setInterval(() => { if (!response.writableEnded) response.write(': ping\n\n'); }, 15000);
-    request.on('close', () => { clearInterval(heartbeat); remove?.(); });
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      clearInterval(heartbeat);
+      removeBroker?.();
+      releaseManager?.();
+    };
+    request.once('close', cleanup);
+    response.once('close', cleanup);
   };
 
   return async function handle(request, response) {
@@ -143,8 +159,9 @@ export function createRouter({ manager, broker, publicDir = path.resolve('src/pu
         }
         if (id && (parts[3] === 'cancel' || parts[3] === 'retry') && request.method === 'POST') {
           if ((await body(request)) !== null) throw apiError('INVALID_BODY', 'Request body must be empty');
-          const run = await method(manager, [parts[3] === 'cancel' ? 'cancelRun' : 'retryRun'], id);
-          return sendJson(response, 202, runView(run));
+           const run = await method(manager, [parts[3] === 'cancel' ? 'cancelRun' : 'retryRun'], id);
+           if (!run) throw apiError('NOT_FOUND', 'Run not found');
+           return sendJson(response, 202, runView(run));
         }
       }
       throw apiError('NOT_FOUND', 'Resource not found');

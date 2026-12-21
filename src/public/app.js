@@ -37,22 +37,60 @@ function renderRun() {
   $('cancel-run')?.addEventListener('click', () => runAction('cancel'));
   $('retry-run')?.addEventListener('click', () => runAction('retry'));
   const nodes = run.nodes ?? [];
-  const layers = new Map();
   const definitions = run.pipelineSnapshot?.nodes ?? [];
   const byId = new Map(definitions.map((node) => [node.id, node]));
-  for (const node of nodes) {
-    const definition = byId.get(node.id);
-    const layer = Math.max(0, ...(definition?.dependsOn ?? []).map((id) => (layers.get(id) ?? 0) + 1));
-    layers.set(node.id, layer);
-  }
-  $('dag').innerHTML = [...layers.entries()].reduce((html, [id, layer]) => {
-    const node = nodes.find((item) => item.id === id);
-    const logs = (node.logs ?? []).map((log) => `[${log.stream}] ${log.text}`).join('');
-    if (!html[layer]) html[layer] = [];
-    html[layer].push(`<article class="node ${node.status}" data-node="${id}"><div class="node-title"><span>${escapeHtml(node.name)}</span>${status(node.status)}</div><div class="muted">尝试 ${node.attempt ?? 0}${node.error ? `　${escapeHtml(node.error)}` : ''}</div><pre class="logs">${escapeHtml(logs)}</pre></article>`);
-    return html;
-  }, []).map((items) => `<div class="dag-layer">${items.join('')}</div>`).join('');
+  const layers = new Map();
+  const visiting = new Set();
+  const layerFor = (id) => {
+    if (layers.has(id)) return layers.get(id);
+    if (visiting.has(id)) return 0;
+    visiting.add(id);
+    const definition = byId.get(id);
+    const layer = Math.max(0, ...(definition?.dependsOn ?? []).map((parent) => layerFor(parent) + 1));
+    visiting.delete(id);
+    layers.set(id, layer);
+    return layer;
+  };
+  nodes.forEach((node) => layerFor(node.id));
+  const grouped = [];
+  definitions.forEach((definition) => {
+    const node = nodes.find((item) => item.id === definition.id);
+    if (!node) return;
+    const layer = layers.get(node.id) ?? 0;
+    (grouped[layer] ??= []).push(node);
+  });
+  $('dag').innerHTML = `<div class="dag-canvas"><svg class="dag-edges" aria-hidden="true"><defs><marker id="dag-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="currentColor"></path></marker></defs></svg>${grouped.map((items) => `<div class="dag-layer">${items.map((node) => { const logs = (node.logs ?? []).map((log) => `[${log.stream}] ${log.text}`).join(''); return `<article class="node ${node.status}" data-node="${node.id}"><div class="node-title"><span>${escapeHtml(node.name)}</span>${status(node.status)}</div><div class="muted">尝试 ${node.attempt ?? 0}${node.error ? `　${escapeHtml(node.error)}` : ''}</div><pre class="logs">${escapeHtml(logs)}</pre></article>`; }).join('')}</div>`).join('')}</div>`;
   document.querySelectorAll('[data-node]').forEach((node) => node.addEventListener('click', () => node.classList.toggle('open')));
+  requestAnimationFrame(() => drawDagEdges(definitions));
+}
+
+function drawDagEdges(definitions) {
+  const canvas = document.querySelector('.dag-canvas');
+  const svg = document.querySelector('.dag-edges');
+  if (!canvas || !svg) return;
+  const canvasRect = canvas.getBoundingClientRect();
+  svg.setAttribute('width', String(canvas.scrollWidth));
+  svg.setAttribute('height', String(canvas.scrollHeight));
+  svg.setAttribute('viewBox', `0 0 ${canvas.scrollWidth} ${canvas.scrollHeight}`);
+  svg.querySelectorAll('line').forEach((line) => line.remove());
+  definitions.forEach((definition) => {
+    const child = canvas.querySelector(`[data-node="${definition.id}"]`);
+    if (!child) return;
+    const childRect = child.getBoundingClientRect();
+    for (const parentId of definition.dependsOn ?? []) {
+      const parent = canvas.querySelector(`[data-node="${parentId}"]`);
+      if (!parent) continue;
+      const parentRect = parent.getBoundingClientRect();
+      const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+      line.setAttribute('x1', String(parentRect.left - canvasRect.left + parentRect.width / 2));
+      line.setAttribute('y1', String(parentRect.top - canvasRect.top + parentRect.height));
+      line.setAttribute('x2', String(childRect.left - canvasRect.left + childRect.width / 2));
+      line.setAttribute('y2', String(childRect.top - canvasRect.top));
+      line.setAttribute('marker-end', 'url(#dag-arrow)');
+      line.setAttribute('class', 'dag-edge');
+      svg.appendChild(line);
+    }
+  });
 }
 
 async function loadPipelines() {

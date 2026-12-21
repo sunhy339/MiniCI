@@ -19,12 +19,26 @@ export async function createServer(options = {}) {
   });
   if (typeof manager.init === 'function') await manager.init();
   const broker = options.broker ?? new SseBroker();
-  const publish = (runId, event, data) => broker.publish(runId, event, data);
+  const publish = (runId, event, data, id) => broker.publish(runId, event, data, id);
   const subscriptions = new Map();
   const subscribeManager = (runId) => {
-    if (subscriptions.has(runId)) return;
-    const unsubscribe = manager.subscribe?.(runId, (frame) => publish(runId, frame.type ?? frame.event, frame.data));
-    if (unsubscribe) subscriptions.set(runId, unsubscribe);
+    let entry = subscriptions.get(runId);
+    if (!entry) {
+      const unsubscribe = manager.subscribe?.(runId, (frame) => publish(runId, frame.type ?? frame.event, frame.data, frame.id));
+      entry = { count: 0, unsubscribe };
+      subscriptions.set(runId, entry);
+    }
+    entry.count += 1;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      entry.count -= 1;
+      if (entry.count <= 0) {
+        entry.unsubscribe?.();
+        subscriptions.delete(runId);
+      }
+    };
   };
   const handler = createRouter({ manager, broker, subscribeManager, publicDir: path.join(root, 'src', 'public') });
   const server = http.createServer((request, response) => {

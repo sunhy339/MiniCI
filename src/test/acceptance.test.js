@@ -299,4 +299,34 @@ test('acceptance 8: persists runs across restart and exposes complete JSON recor
   const restored = await getRun(original.id);
   assert.equal(restored.status, 'succeeded');
   assert.equal(restored.nodes[0].logs[0].text, 'persisted');
+  const replay = await readSse(original.id, { 'Last-Event-ID': '1' });
+  assert.ok(replay.some(event => event.data?.replay === true || Number(event.id) > 1));
+});
+
+test('P1 regression: missing run actions return structured 404', async () => {
+  for (const action of ['cancel', 'retry']) {
+    const result = await request(`/api/runs/missing-run-${action}/${action}`, { method: 'POST' });
+    assert.equal(result.response.status, 404);
+    assert.equal(result.body.error.code, 'NOT_FOUND');
+  }
+});
+
+test('P1 regression: active run SSE streams incremental events and closes', async () => {
+  const p = pipeline('active-sse-regression', [{ id: 'slow', name: 'slow', command: `node -e "setTimeout(()=>console.log('live'),120)"` }]);
+  await putPipeline(p);
+  const run = await createRun(p.id);
+  const response = await fetch(`${base}/api/runs/${run.id}/events`);
+  assert.equal(response.status, 200);
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let text = '';
+  for (let i = 0; i < 30 && !text.includes('event:run_done'); i += 1) {
+    const result = await reader.read();
+    if (result.done) break;
+    text += decoder.decode(result.value, { stream: true });
+  }
+  await reader.cancel();
+  assert.match(text, /event:run_status/);
+  assert.match(text, /event:node_status/);
+  assert.match(text, /event:run_done/);
 });

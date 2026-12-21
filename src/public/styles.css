@@ -21,8 +21,11 @@ button:disabled { cursor: wait; opacity: .55; }
 #pipeline-editor { width: 100%; height: 280px; resize: vertical; border: 1px solid #4b5563; background: #111827; color: #d1d5db; border-radius: 5px; padding: 12px; font: 13px/1.5 "Cascadia Code", Consolas, monospace; }
 .error { color: #fca5a5; min-height: 20px; margin-top: 7px; white-space: pre-wrap; }
 .run-row { display: grid; grid-template-columns: minmax(130px, 1fr) 100px 180px; gap: 8px; align-items: center; }
-.dag { overflow: auto; display: grid; gap: 10px; padding: 4px; }
-.dag-layer { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(210px, 1fr); gap: 10px; }
+.dag { overflow: auto; padding: 4px; }
+.dag-canvas { position: relative; display: grid; gap: 22px; min-width: max-content; min-height: 180px; padding: 10px; }
+.dag-edges { position: absolute; inset: 0; z-index: 0; overflow: visible; color: #9ca3af; pointer-events: none; }
+.dag-edge { stroke: currentColor; stroke-width: 1.5; }
+.dag-layer { position: relative; z-index: 1; display: grid; grid-auto-flow: column; grid-auto-columns: 220px; gap: 18px; }
 .node { border: 1px solid #4b5563; border-left: 4px solid #6b7280; border-radius: 6px; padding: 10px; background: #111827; min-height: 90px; }
 .node.status-succeeded { border-left-color: #22c55e; }.node.status-failed { border-left-color: #ef4444; }.node.status-running { border-left-color: #3b82f6; }.node.status-skipped, .node.status-cancelled { border-left-color: #9ca3af; }
 .node-title { display: flex; justify-content: space-between; gap: 8px; font-weight: 600; }.logs { margin-top: 9px; max-height: 170px; overflow: auto; display: none; background: #030712; padding: 7px; border-radius: 4px; white-space: pre-wrap; font: 12px/1.4 monospace; }.node.open .logs { display: block; }

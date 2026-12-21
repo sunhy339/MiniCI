@@ -14,8 +14,12 @@ export function validateDag(pipeline) {
     const node = byId.get(id);
     for (const dep of node.dependsOn) {
       if (color.get(dep) === 1) {
-        const start = stack.indexOf(dep);
-        const error = new Error(`DAG cycle: ${stack.slice(start).concat(dep).join(' -> ')}`); error.code = 'VALIDATION_ERROR'; throw error;
+         const start = stack.indexOf(dep);
+         const cycle = stack.slice(start).reverse();
+         const first = cycle.reduce((best, id, index) => id < cycle[best] ? index : best, 0);
+         const ordered = cycle.slice(first).concat(cycle.slice(0, first));
+         ordered.push(ordered[0]);
+         const error = new Error(`DAG cycle: ${ordered.join(' -> ')}`); error.code = 'VALIDATION_ERROR'; throw error;
       }
       if (color.get(dep) === 0) visit(dep);
     }
