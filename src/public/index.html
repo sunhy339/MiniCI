@@ -51,7 +51,7 @@
         <div class="pipeline-bar-actions">
           <div class="tab-group" role="tablist">
             <button id="tab-dashboard" class="tab-btn active" role="tab" aria-selected="true">运行看板</button>
-            <button id="tab-editor" class="tab-btn" role="tab" aria-selected="false">编排配置 (JSON)</button>
+            <button id="tab-editor" class="tab-btn" role="tab" aria-selected="false">编排配置</button>
           </div>
           <button id="run-pipeline" class="btn btn-primary" disabled>▶ 触发运行</button>
         </div>
@@ -91,16 +91,27 @@
         <section class="card editor-card">
           <div class="card-head">
             <div>
-              <h3>流水线定义 (JSON)</h3>
-              <p class="summary-line">配置每个步骤的 <code>command</code>、<code>dependsOn</code>（前置依赖）、<code>timeoutMs</code> 与 <code>retries</code></p>
+              <h3>可视化编排</h3>
+              <p class="summary-line">用表单配置步骤依赖，10 秒内搭出一条可执行的 DAG 流水线</p>
             </div>
             <div class="actions-row">
               <button id="delete-pipeline" class="btn btn-danger" disabled>删除</button>
               <button id="save-pipeline" class="btn btn-primary">保存配置</button>
             </div>
           </div>
-          <textarea id="pipeline-editor" spellcheck="false" aria-label="Pipeline JSON"></textarea>
-          <div id="editor-error" class="feedback" role="alert"></div>
+<div class="pipeline-basics" aria-label="流水线基础信息">
+             <label class="field"><span>流水线名称</span><input id="pipeline-name" type="text" placeholder="例如：前端发布流水线"></label>
+             <label class="field"><span>ID <small id="pipeline-id-hint"></small></span><input id="pipeline-id" type="text" readonly></label>
+             <label class="field field-short"><span>最大并发数</span><input id="max-concurrency" type="number" min="1" max="32" step="1"></label>
+           </div>
+           <div class="steps-head"><div><h4>步骤</h4><p class="muted-small">依赖关系会按步骤 ID 保存，系统会自动阻止自依赖。</p></div><button id="add-step" class="btn btn-secondary btn-sm" type="button">+ 添加步骤</button></div>
+           <div id="step-list" class="step-list"></div>
+           <details id="advanced-json" class="advanced-json">
+             <summary>高级 JSON 模式</summary>
+             <p class="muted-small">适合批量修改或粘贴已有定义。有效 JSON 会立即同步到上方表单。</p>
+             <textarea id="pipeline-editor" spellcheck="false" aria-label="Pipeline JSON"></textarea>
+           </details>
+           <div id="editor-error" class="feedback" role="alert"></div>
         </section>
       </div>
     </section>

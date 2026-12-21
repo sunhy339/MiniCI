@@ -147,6 +147,30 @@ test('acceptance 1 and 9: serves API and static dashboard without dependencies',
   assert.ok(Array.isArray(pipelines.body.pipelines));
 });
 
+test('acceptance 1b: serves visual editor controls and round-trips a form-shaped pipeline', async () => {
+  const page = await request('/');
+  assert.match(page.text, /pipeline-name/);
+  const script = await request('/app.js');
+  assert.equal(script.response.status, 200);
+  assert.match(script.text, /timeoutMs = Number\(target.value\) \* 1000/);
+  assert.match(script.text, /JSON\.parse\(\$\('pipeline-editor'\)\.value\)/);
+  assert.match(script.text, /data-action="dependency"/);
+  for (const id of ['pipeline-editor', 'save-pipeline', 'delete-pipeline', 'run-pipeline', 'new-pipeline', 'dag', 'pipeline-list', 'run-list', 'add-step', 'step-list', 'advanced-json']) {
+    assert.match(page.text, new RegExp(`id="${id}"`));
+  }
+  const visual = pipeline('visual-editor', [
+    { id: 'test', name: '测试', command: 'node --test', timeoutMs: 12000, retries: 2 },
+    { id: 'build', name: '构建', command: 'npm run build', dependsOn: ['test'], timeoutMs: 30000, retries: 1 }
+  ], 3);
+  const saved = await putPipeline(visual);
+  assert.equal(saved.maxConcurrency, 3);
+  assert.equal(saved.nodes[0].timeoutMs, 12000);
+  assert.deepEqual(saved.nodes[1].dependsOn, ['test']);
+  const loaded = await request('/api/pipelines/visual-editor');
+  assert.equal(loaded.response.status, 200);
+  assert.deepEqual(loaded.body, saved);
+});
+
 test('acceptance 2: rejects invalid DAGs and keeps valid topological order stable', async () => {
   const duplicate = pipeline('duplicate-nodes', [
     { id: 'a', name: 'a', command: 'exit 0' }, { id: 'a', name: 'a2', command: 'exit 0' }

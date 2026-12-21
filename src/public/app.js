@@ -13,6 +13,42 @@ const state = {
   logFilter: '',
 };
 
+const COMMAND_PRESETS = [
+  { label: 'Node 测试', command: 'node --test' },
+  { label: '构建命令', command: 'npm run build' },
+  { label: '自定义脚本', command: "node -e \"console.log('开始执行')\"" },
+];
+
+function defaultNode(index) {
+  return {
+    id: `step-${index + 1}`,
+    name: `步骤 ${index + 1}`,
+    command: "node -e \"console.log('步骤完成')\"",
+    dependsOn: [],
+    env: {},
+    timeoutMs: 300000,
+    retries: 0,
+  };
+}
+
+function pipelinePayload() {
+  if (!state.pipeline) return null;
+  return {
+    ...state.pipeline,
+    name: String(state.pipeline.name ?? '').trim(),
+    maxConcurrency: Number(state.pipeline.maxConcurrency),
+    nodes: state.pipeline.nodes.map((node) => ({
+      ...node,
+      name: String(node.name ?? '').trim(),
+      command: String(node.command ?? ''),
+      timeoutMs: Number(node.timeoutMs),
+      retries: Number(node.retries),
+      dependsOn: [...(node.dependsOn ?? [])],
+      env: { ...(node.env ?? {}) },
+    })),
+  };
+}
+
 const $ = (id) => document.getElementById(id);
 const STATUS_LABELS = {
   queued: '排队中',
@@ -121,6 +157,30 @@ function renderRuns() {
   });
 }
 
+function renderStepList() {
+  const list = $('step-list');
+  const nodes = state.pipeline?.nodes ?? [];
+  if (!nodes.length) {
+    list.innerHTML = '<div class="empty-state">至少添加一个步骤</div>';
+    return;
+  }
+  list.innerHTML = nodes.map((node, index) => {
+    const dependencyOptions = nodes
+      .filter((candidate) => candidate.id !== node.id)
+      .map((candidate) => `<label class="dependency-option"><input type="checkbox" data-action="dependency" data-index="${index}" data-dep="${escapeHtml(candidate.id)}" ${node.dependsOn?.includes(candidate.id) ? 'checked' : ''}><span>${escapeHtml(candidate.name)} <small>${escapeHtml(candidate.id)}</small></span></label>`)
+      .join('');
+    const presetButtons = COMMAND_PRESETS.map((preset) => `<button type="button" class="btn btn-ghost btn-sm" data-action="preset" data-index="${index}" data-command="${escapeHtml(preset.command)}">${escapeHtml(preset.label)}</button>`).join('');
+    return `<article class="step-card" data-step-card="${index}">
+      <div class="step-card-head"><div class="step-number">${index + 1}</div><div class="step-heading"><strong>${escapeHtml(node.name || `步骤 ${index + 1}`)}</strong><span>${escapeHtml(node.id)}</span></div><div class="step-actions"><button type="button" class="btn btn-ghost btn-sm" data-action="move-up" data-index="${index}" ${index === 0 ? 'disabled' : ''}>↑ 上移</button><button type="button" class="btn btn-ghost btn-sm" data-action="move-down" data-index="${index}" ${index === nodes.length - 1 ? 'disabled' : ''}>↓ 下移</button><button type="button" class="btn btn-danger btn-sm" data-action="remove" data-index="${index}" ${nodes.length === 1 ? 'disabled' : ''}>删除</button></div></div>
+      <div class="step-fields"><label class="field"><span>步骤名称</span><input data-action="field" data-index="${index}" data-field="name" value="${escapeHtml(node.name)}" placeholder="例如：单元测试"></label><label class="field"><span>步骤 ID</span><input value="${escapeHtml(node.id)}" readonly></label></div>
+      <label class="field"><span>执行命令</span><input class="command-input" data-action="field" data-index="${index}" data-field="command" value="${escapeHtml(node.command)}" placeholder="输入 shell 命令"></label>
+      <div class="preset-row"><span>快捷填充</span>${presetButtons}</div>
+      <div class="step-fields step-fields-narrow"><label class="field"><span>超时时间（秒）</span><input type="number" min="1" max="86400" data-action="seconds" data-index="${index}" value="${Math.max(1, Math.round((node.timeoutMs ?? 300000) / 1000))}"></label><label class="field"><span>失败重试次数</span><input type="number" min="0" max="10" data-action="field" data-field="retries" data-index="${index}" value="${node.retries ?? 0}"></label></div>
+      <fieldset class="dependencies"><legend>前置依赖步骤</legend>${dependencyOptions || '<span class="muted-small">暂无其它步骤，可继续添加步骤后选择依赖</span>'}</fieldset>
+    </article>`;
+  }).join('');
+}
+
 function renderEditor() {
   const p = state.pipeline;
   $('editor-title').textContent = p ? p.name : '选择一条流水线';
@@ -130,7 +190,12 @@ function renderEditor() {
   $('pipeline-hint').textContent = p
     ? `ID: ${p.id} — 点击右侧「触发运行」立即按步骤依赖并发执行，或切到「编排配置」自定义命令。`
     : '选择左侧流水线后，点击「触发运行」即可按 DAG 依赖自动并行执行各步骤。';
-  $('pipeline-editor').value = p ? JSON.stringify(p, null, 2) : '';
+  $('pipeline-name').value = p?.name ?? '';
+  $('pipeline-id').value = p?.id ?? '';
+  $('pipeline-id-hint').textContent = p ? (state.draft ? '新建时自动生成' : '已保存，只读') : '';
+  $('max-concurrency').value = p?.maxConcurrency ?? 2;
+  $('pipeline-editor').value = p ? JSON.stringify(pipelinePayload(), null, 2) : '';
+  renderStepList();
   $('run-pipeline').disabled = !p || state.draft || state.requestPending;
   $('delete-pipeline').disabled = !p || state.draft || state.requestPending;
   $('save-pipeline').disabled = state.requestPending;
@@ -455,7 +520,9 @@ async function savePipeline() {
   state.requestPending = true;
   renderEditor();
   try {
-    const parsed = JSON.parse($('pipeline-editor').value);
+    const parsed = pipelinePayload();
+    if (!parsed) throw new Error('请先选择或新建一条流水线');
+    $('pipeline-editor').value = JSON.stringify(parsed, null, 2);
     state.pipeline = await request(`/api/pipelines/${encodeURIComponent(parsed.id)}`, {
       method: 'PUT',
       body: JSON.stringify(parsed),
@@ -523,14 +590,74 @@ $('new-pipeline').addEventListener('click', () => {
     id: `pipeline-${Date.now()}`,
     name: '新建流水线',
     maxConcurrency: 2,
-    nodes: [
-      { id: 'step-1', name: '步骤一', command: 'node -e "console.log(\'步骤一完成\')"', dependsOn: [], env: {}, timeoutMs: 300000, retries: 0 },
-    ],
+    nodes: [defaultNode(0)],
   };
   state.draft = true;
   renderPipelines();
   renderEditor();
   switchTab('editor');
+});
+$('pipeline-name').addEventListener('input', (event) => {
+  if (!state.pipeline) return;
+  state.pipeline.name = event.target.value;
+  $('editor-title').textContent = state.pipeline.name || '未命名流水线';
+  $('pipeline-editor').value = JSON.stringify(pipelinePayload(), null, 2);
+});
+$('max-concurrency').addEventListener('input', (event) => {
+  if (!state.pipeline) return;
+  state.pipeline.maxConcurrency = Number(event.target.value);
+  $('pipeline-editor').value = JSON.stringify(pipelinePayload(), null, 2);
+});
+$('add-step').addEventListener('click', () => {
+  if (!state.pipeline) return;
+  state.pipeline.nodes.push(defaultNode(state.pipeline.nodes.length));
+  renderEditor();
+});
+$('step-list').addEventListener('input', (event) => {
+  const target = event.target;
+  const index = Number(target.dataset.index);
+  if (!Number.isInteger(index) || !state.pipeline?.nodes[index]) return;
+  if (target.dataset.action === 'field') state.pipeline.nodes[index][target.dataset.field] = target.dataset.field === 'retries' ? Number(target.value) : target.value;
+  if (target.dataset.action === 'seconds') state.pipeline.nodes[index].timeoutMs = Number(target.value) * 1000;
+  const heading = target.closest('.step-card')?.querySelector('.step-heading strong');
+  if (heading && target.dataset.field === 'name') heading.textContent = target.value || `步骤 ${index + 1}`;
+  $('pipeline-editor').value = JSON.stringify(pipelinePayload(), null, 2);
+});
+$('step-list').addEventListener('change', (event) => {
+  const target = event.target;
+  const index = Number(target.dataset.index);
+  if (target.dataset.action !== 'dependency' || !state.pipeline?.nodes[index]) return;
+  const deps = new Set(state.pipeline.nodes[index].dependsOn ?? []);
+  if (target.checked) deps.add(target.dataset.dep); else deps.delete(target.dataset.dep);
+  state.pipeline.nodes[index].dependsOn = [...deps];
+  $('pipeline-editor').value = JSON.stringify(pipelinePayload(), null, 2);
+});
+$('step-list').addEventListener('click', (event) => {
+  const button = event.target.closest('[data-action]');
+  if (!button || !state.pipeline) return;
+  const index = Number(button.dataset.index);
+  if (button.dataset.action === 'preset') state.pipeline.nodes[index].command = button.dataset.command;
+  if (button.dataset.action === 'remove' && state.pipeline.nodes.length > 1) {
+    const removed = state.pipeline.nodes.splice(index, 1)[0].id;
+    state.pipeline.nodes.forEach((node) => { node.dependsOn = (node.dependsOn ?? []).filter((id) => id !== removed); });
+  }
+  if (button.dataset.action === 'move-up' && index > 0) [state.pipeline.nodes[index - 1], state.pipeline.nodes[index]] = [state.pipeline.nodes[index], state.pipeline.nodes[index - 1]];
+  if (button.dataset.action === 'move-down' && index < state.pipeline.nodes.length - 1) [state.pipeline.nodes[index], state.pipeline.nodes[index + 1]] = [state.pipeline.nodes[index + 1], state.pipeline.nodes[index]];
+  renderEditor();
+});
+$('pipeline-editor').addEventListener('input', () => {
+  try {
+    const parsed = JSON.parse($('pipeline-editor').value);
+    if (parsed?.id && Array.isArray(parsed.nodes)) {
+      state.pipeline = parsed;
+      setFeedback('editor-error', '已从 JSON 同步到表单', 'success');
+    }
+  } catch {
+    setFeedback('editor-error', 'JSON 格式暂不可解析，修正后会同步到表单', 'error');
+  }
+});
+$('pipeline-editor').addEventListener('change', () => {
+  if (state.pipeline) renderEditor();
 });
 $('tab-dashboard').addEventListener('click', () => switchTab('dashboard'));
 $('tab-editor').addEventListener('click', () => switchTab('editor'));

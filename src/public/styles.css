@@ -435,9 +435,57 @@ code {
 .log-stderr { color: #fca5a5; }
 .log-system { color: #94a3b8; }
 
+.pipeline-basics {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(180px, 1fr) minmax(130px, .65fr);
+  gap: 12px;
+  padding: 14px;
+  margin-bottom: 18px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.field > span, .dependencies legend { color: var(--muted); font-size: 11.5px; font-weight: 650; }
+.field small { color: var(--faint); font-weight: 400; }
+.field input {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text);
+  padding: 8px 10px;
+  font: inherit;
+}
+.field input:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 2px rgba(59, 130, 246, .16); }
+.field input[readonly] { color: var(--muted); cursor: not-allowed; }
+.steps-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 10px; }
+.steps-head h4 { margin: 0; font-size: 13.5px; }
+.step-list { display: flex; flex-direction: column; gap: 12px; }
+.step-card { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 14px; }
+.step-card-head { display: flex; align-items: center; gap: 10px; margin-bottom: 13px; }
+.step-number { width: 26px; height: 26px; display: grid; place-items: center; flex: 0 0 auto; border-radius: 8px; background: var(--blue-bg); color: var(--blue); font-weight: 750; }
+.step-heading { display: flex; flex-direction: column; min-width: 0; margin-right: auto; }
+.step-heading strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.step-heading span { color: var(--faint); font: 11px "Cascadia Code", Consolas, monospace; }
+.step-actions { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
+.step-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; margin-bottom: 10px; }
+.step-fields-narrow { grid-template-columns: minmax(150px, .5fr) minmax(150px, .5fr); }
+.command-input { font-family: "Cascadia Code", Consolas, monospace !important; }
+.preset-row { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; margin: -2px 0 12px; color: var(--faint); font-size: 11.5px; }
+.preset-row .btn { padding: 3px 8px; }
+.dependencies { border: 1px solid var(--border); border-radius: 8px; padding: 10px; display: flex; gap: 8px 14px; flex-wrap: wrap; min-width: 0; }
+.dependency-option { display: inline-flex; align-items: center; gap: 6px; color: var(--text); font-size: 12px; cursor: pointer; }
+.dependency-option input { accent-color: var(--primary); }
+.dependency-option small { color: var(--faint); font: 10px "Cascadia Code", Consolas, monospace; }
+.advanced-json { margin-top: 16px; border-top: 1px solid var(--border); padding-top: 14px; }
+.advanced-json summary { cursor: pointer; color: var(--muted); font-weight: 650; }
+.advanced-json summary:hover { color: var(--text); }
+.advanced-json .muted-small { margin-bottom: 10px; }
 #pipeline-editor {
   width: 100%;
-  height: 360px;
+  height: 300px;
   resize: vertical;
   border: 1px solid var(--border-strong);
   background: #070a10;
@@ -452,4 +500,15 @@ code {
   .shell { grid-template-columns: 1fr; }
   .sidebar { border-right: 0; border-bottom: 1px solid var(--border); }
   .subtitle { display: none; }
+  .pipeline-basics, .step-fields { grid-template-columns: 1fr; }
+  .step-card-head { align-items: flex-start; }
+  .step-actions { margin-left: auto; }
+}
+
+@media (max-width: 560px) {
+  .card { padding: 14px; }
+  .step-actions { width: 100%; margin-left: 36px; justify-content: flex-start; }
+  .pipeline-bar-actions { width: 100%; }
+  .tab-group { flex: 1; }
+  .tab-btn { flex: 1; }
 }
