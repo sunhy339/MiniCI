@@ -1,0 +1,10 @@
+{
+  "id": "parallel-build",
+  "name": "并行构建示例",
+  "maxConcurrency": 2,
+  "nodes": [
+    { "id": "lint", "name": "检查", "command": "node -e \"console.log('检查完成')\"", "dependsOn": [], "env": {}, "timeoutMs": 10000, "retries": 0 },
+    { "id": "unit", "name": "单元任务", "command": "node -e \"console.log('单元任务完成')\"", "dependsOn": [], "env": {}, "timeoutMs": 10000, "retries": 0 },
+    { "id": "package", "name": "打包", "command": "node -e \"console.log('打包完成')\"", "dependsOn": ["lint", "unit"], "env": {}, "timeoutMs": 10000, "retries": 0 }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "id": "failure-timeout",
+  "name": "超时与失败示例",
+  "maxConcurrency": 2,
+  "nodes": [
+    { "id": "slow", "name": "超时任务", "command": "node -e \"setTimeout(()=>console.log('仍在运行'), 30000)\"", "dependsOn": [], "env": {}, "timeoutMs": 1000, "retries": 0 },
+    { "id": "fail", "name": "故意失败", "command": "node -e \"console.log('故意失败'); process.exit(1)\"", "dependsOn": [], "env": {}, "timeoutMs": 10000, "retries": 0 },
+    { "id": "after-fail", "name": "失败后跳过", "command": "node -e \"console.log('不应执行')\"", "dependsOn": ["fail"], "env": {}, "timeoutMs": 10000, "retries": 0 }
+  ]
+}
