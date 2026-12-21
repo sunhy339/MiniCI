@@ -1,0 +1,42 @@
+import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createRouter } from './api/router.js';
+import { SseBroker } from './api/sse.js';
+import { createConfig } from './config.js';
+import { JsonStore } from './storage/json-store.js';
+import { RunManager } from './engine/run-manager.js';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+export async function createServer(options = {}) {
+  const config = options.config ?? (typeof createConfig === 'function' ? createConfig({ repoRoot: root }) : { repoRoot: root, port: Number(process.env.MINICI_PORT) || 3000, maxConcurrency: Number(process.env.MINICI_MAX_CONCURRENCY) || 2 });
+  const store = options.store ?? new JsonStore(config);
+  if (typeof store.init === 'function') await store.init();
+  const manager = options.manager ?? new RunManager({ ...config, store });
+  if (typeof manager.init === 'function') await manager.init();
+  const broker = options.broker ?? new SseBroker();
+  const publish = (runId, event, data) => broker.publish(runId, event, data);
+  if (typeof manager.on === 'function') {
+    manager.on('event', (runId, event, data) => publish(runId, event, data));
+    manager.on('run_event', (runId, event, data) => publish(runId, event, data));
+  }
+  const handler = createRouter({ manager, broker, publicDir: path.join(root, 'src', 'public') });
+  const server = http.createServer((request, response) => {
+    Promise.resolve(handler(request, response)).catch((error) => {
+      if (!response.headersSent) {
+        response.statusCode = error.status ?? 500;
+        response.setHeader('Content-Type', 'application/json; charset=utf-8');
+        response.end(JSON.stringify({ error: { code: error.apiError?.code ?? 'INTERNAL_ERROR', message: error.message } }));
+      } else response.destroy(error);
+    });
+  });
+  const port = Number(options.port ?? config.port ?? process.env.MINICI_PORT ?? 3000);
+  const host = options.host ?? config.host ?? '127.0.0.1';
+  if (options.listen !== false) await new Promise((resolve) => server.listen(port, host, resolve));
+  return { server, manager, broker, config, port, host };
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  createServer().then(({ port, host }) => console.log(`MiniCI listening on http://${host}:${port}`)).catch((error) => { console.error(error); process.exitCode = 1; });
+}
