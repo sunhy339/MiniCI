@@ -3,19 +3,109 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>MiniCI</title>
+  <title>MiniCI — 本地自动化任务编排与构建流水线</title>
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
-  <header><h1>MiniCI</h1><span id="connection" class="muted">正在连接</span></header>
-  <main class="layout">
-    <aside class="panel pipelines"><div class="panel-title"><h2>流水线</h2><button id="new-pipeline">新建</button></div><div id="pipeline-list"></div></aside>
-    <section class="workspace">
-      <section class="panel editor-panel"><div class="panel-title"><h2 id="editor-title">Pipeline JSON</h2><div><button id="save-pipeline">保存</button><button id="delete-pipeline" disabled>删除</button><button id="run-pipeline" disabled>触发运行</button></div></div><textarea id="pipeline-editor" spellcheck="false" aria-label="Pipeline JSON"></textarea><div id="editor-error" class="error" role="alert"></div></section>
-      <section class="panel"><div class="panel-title"><h2>最近运行</h2><button id="refresh-runs">刷新</button></div><div id="run-list"></div></section>
-      <section class="panel details"><div class="panel-title"><h2>运行详情</h2><div id="run-actions"></div></div><div id="run-summary" class="muted">选择一个运行查看详情</div><div id="run-feedback" class="error" role="status"></div><div id="dag" class="dag"></div></section>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">CI</div>
+      <div>
+        <h1>MiniCI</h1>
+        <p class="subtitle">本地自动化任务编排引擎（本地版 GitHub Actions）：按依赖 DAG 并发执行命令、实时看日志、失败一键续跑</p>
+      </div>
+    </div>
+    <div class="topbar-right">
+      <span id="connection" class="conn-pill">正在连接</span>
+    </div>
+  </header>
+
+  <main class="shell">
+    <aside class="sidebar">
+      <section class="side-section">
+        <div class="section-head">
+          <h2>流水线模板</h2>
+          <button id="new-pipeline" class="btn btn-ghost btn-sm">+ 新建</button>
+        </div>
+        <div id="pipeline-list" class="item-list"></div>
+      </section>
+
+      <section class="side-section side-runs">
+        <div class="section-head">
+          <h2>运行历史</h2>
+          <button id="refresh-runs" class="btn btn-ghost btn-sm">刷新</button>
+        </div>
+        <div id="run-list" class="item-list"></div>
+      </section>
+    </aside>
+
+    <section class="main">
+      <div class="pipeline-bar">
+        <div class="pipeline-bar-info">
+          <div class="pipeline-bar-title">
+            <h2 id="editor-title">选择一条流水线</h2>
+            <span id="pipeline-meta" class="meta-pill"></span>
+          </div>
+          <p id="pipeline-hint" class="muted-small">选择左侧流水线后，点击「触发运行」即可按 DAG 依赖自动并行执行各步骤。</p>
+        </div>
+        <div class="pipeline-bar-actions">
+          <div class="tab-group" role="tablist">
+            <button id="tab-dashboard" class="tab-btn active" role="tab" aria-selected="true">运行看板</button>
+            <button id="tab-editor" class="tab-btn" role="tab" aria-selected="false">编排配置 (JSON)</button>
+          </div>
+          <button id="run-pipeline" class="btn btn-primary" disabled>▶ 触发运行</button>
+        </div>
+      </div>
+
+      <div id="view-dashboard" class="view-pane">
+        <section class="card dag-card">
+          <div class="card-head">
+            <div>
+              <h3>执行流程图 (DAG)</h3>
+              <div id="run-summary" class="summary-line">点击上方「触发运行」或左侧任意一条历史记录查看执行进度与依赖流向</div>
+            </div>
+            <div id="run-actions" class="actions-row"></div>
+          </div>
+          <div id="run-feedback" class="feedback" role="status"></div>
+          <div id="dag" class="dag"></div>
+        </section>
+
+        <section class="card log-card">
+          <div class="card-head">
+            <div>
+              <h3 id="inspector-title">步骤日志检查器</h3>
+              <div id="inspector-meta" class="summary-line">点击流程图中的任意节点卡片，在此查看完整实时 stdout / stderr 输出</div>
+            </div>
+            <div class="log-controls">
+              <input id="log-filter" class="filter-input" type="search" placeholder="筛选日志关键字..." aria-label="筛选日志">
+              <button id="copy-logs" class="btn btn-secondary btn-sm">复制日志</button>
+            </div>
+          </div>
+          <div id="inspector-logs" class="inspector-logs">
+            <div class="empty-state">尚未选中执行节点</div>
+          </div>
+        </section>
+      </div>
+
+      <div id="view-editor" class="view-pane hidden">
+        <section class="card editor-card">
+          <div class="card-head">
+            <div>
+              <h3>流水线定义 (JSON)</h3>
+              <p class="summary-line">配置每个步骤的 <code>command</code>、<code>dependsOn</code>（前置依赖）、<code>timeoutMs</code> 与 <code>retries</code></p>
+            </div>
+            <div class="actions-row">
+              <button id="delete-pipeline" class="btn btn-danger" disabled>删除</button>
+              <button id="save-pipeline" class="btn btn-primary">保存配置</button>
+            </div>
+          </div>
+          <textarea id="pipeline-editor" spellcheck="false" aria-label="Pipeline JSON"></textarea>
+          <div id="editor-error" class="feedback" role="alert"></div>
+        </section>
+      </div>
     </section>
   </main>
+
   <script type="module" src="/app.js"></script>
 </body>
 </html>
