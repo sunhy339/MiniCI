@@ -326,7 +326,8 @@ test('P1 regression: active run SSE streams incremental events and closes', asyn
     text += decoder.decode(result.value, { stream: true });
   }
   await reader.cancel();
-  assert.match(text, /event:run_status/);
-  assert.match(text, /event:node_status/);
-  assert.match(text, /event:run_done/);
+   assert.match(text, /event:run_status/);
+   assert.match(text, /event:node_status/);
+   assert.match(text, /event:node_log/);
+   assert.match(text, /event:run_done/);
 });

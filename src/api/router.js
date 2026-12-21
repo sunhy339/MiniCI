@@ -75,42 +75,49 @@ export function createRouter({ manager, broker, subscribeManager, publicDir = pa
     const releaseManager = subscribeManager?.(runId);
     const removeBroker = broker?.subscribe(runId, response);
     const send = removeBroker?.send ?? (frame => { if (!response.writableEnded) writeSseFrame(response, frame); });
-    const persisted = typeof manager.eventsSince === 'function' ? manager.eventsSince(runId, after) : null;
-    const brokerHistory = broker?.getHistory(runId, after) ?? [];
-    const history = persisted?.length ? persisted.map(frame => ({ id: frame.id, event: frame.type ?? frame.event, data: frame.data })) : brokerHistory;
-    const historyComplete = !persisted || persisted.length === 0 || persisted[0].id <= after + 1;
-    if (history.length && historyComplete) history.forEach(send);
-    else {
-      const snapshot = runView(run);
-      const timestamp = new Date().toISOString();
-      const replay = after > 0 || Boolean(persisted?.length);
-      let nextId = Math.max(after, snapshot.eventSeq ?? 0) + 1;
-      const frame = (event, data) => ({ id: nextId++, event, data: { ...data, replay } });
-      const frames = [frame('run_status', { runId, status: snapshot.status, timestamp })];
-      for (const node of snapshot.nodes ?? []) {
-        frames.push(frame('node_status', { runId, nodeId: node.id, status: node.status, attempt: node.attempt ?? 0, timestamp, error: node.error ?? null, exitCode: node.exitCode ?? null, reused: Boolean(node.reused) }));
-        for (const log of node.logs ?? []) frames.push(frame('node_log', { runId, nodeId: node.id, ...log }));
-      }
-      if (['succeeded', 'failed', 'cancelled'].includes(snapshot.status)) frames.push(frame('run_done', { runId, status: snapshot.status, finishedAt: snapshot.finishedAt }));
-      frames.forEach(send);
-      if (['succeeded', 'failed', 'cancelled'].includes(snapshot.status)) {
-        removeBroker?.();
-        releaseManager?.();
-        response.end();
-        return;
-      }
-    }
-    const heartbeat = setInterval(() => { if (!response.writableEnded) response.write(': ping\n\n'); }, 15000);
+    let heartbeat = null;
     let cleaned = false;
     const cleanup = () => {
       if (cleaned) return;
       cleaned = true;
-      clearInterval(heartbeat);
+      if (heartbeat) clearInterval(heartbeat);
       removeBroker?.();
       releaseManager?.();
     };
     request.once('close', cleanup);
     response.once('close', cleanup);
+
+    const persisted = typeof manager.eventsSince === 'function' ? manager.eventsSince(runId, after) : null;
+    const brokerHistory = broker?.getHistory(runId, after) ?? [];
+    const history = persisted?.length ? persisted.map(frame => ({ id: frame.id, event: frame.type ?? frame.event, data: frame.data })) : brokerHistory;
+    const snapshot = runView(run);
+    const terminal = ['succeeded', 'failed', 'cancelled'].includes(snapshot.status);
+    const historyComplete = !persisted || persisted.length === 0 || persisted[0].id <= after + 1;
+    let frames = history;
+    if (!history.length || !historyComplete) {
+      const timestamp = new Date().toISOString();
+      const replay = after > 0 || Boolean(persisted?.length);
+      let nextId = Math.max(after, snapshot.eventSeq ?? 0) + 1;
+      const frame = (event, data) => ({ id: nextId++, event, data: { ...data, replay } });
+      frames = [frame('run_status', { runId, status: snapshot.status, timestamp })];
+      for (const node of snapshot.nodes ?? []) {
+        frames.push(frame('node_status', { runId, nodeId: node.id, status: node.status, attempt: node.attempt ?? 0, timestamp, error: node.error ?? null, exitCode: node.exitCode ?? null, reused: Boolean(node.reused) }));
+        for (const log of node.logs ?? []) frames.push(frame('node_log', { runId, nodeId: node.id, ...log }));
+      }
+      if (terminal) frames.push(frame('run_done', { runId, status: snapshot.status, finishedAt: snapshot.finishedAt }));
+    }
+    if (frames.length) frames.forEach(send);
+    if (terminal) {
+      if (!frames.some(frame => (frame.event ?? frame.type) === 'run_done')) {
+        const lastId = frames.reduce((max, frame) => Math.max(max, Number(frame.id) || 0), after);
+        send({ id: lastId + 1, event: 'run_done', data: { runId, status: snapshot.status, finishedAt: snapshot.finishedAt } });
+      }
+      cleanup();
+      response.end();
+      return;
+    }
+
+    heartbeat = setInterval(() => { if (!response.writableEnded) response.write(': ping\n\n'); }, 15000);
   };
 
   return async function handle(request, response) {

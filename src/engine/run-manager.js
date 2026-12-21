@@ -65,15 +65,24 @@ export class RunManager {
       run._abort = new AbortController();
       this.runs.set(id, run);
       if (['queued', 'running'].includes(run.status)) {
-        run.status = 'failed'; run.finishedAt = now();
+        const recoveryFinishedAt = now();
+        const recoveryMessage = '服务重启时任务仍未完成';
+        run.status = 'failed';
+        run.finishedAt = recoveryFinishedAt;
+        await this.emit(run, 'run_status', { runId: run.id, status: run.status, timestamp: recoveryFinishedAt });
         for (const node of run.nodes) {
           if (['pending', 'running'].includes(node.status)) {
-            node.status = 'failed'; node.error = '服务重启时任务仍未完成'; node.finishedAt = now();
+            node.status = 'failed';
+            node.error = recoveryMessage;
+            node.finishedAt = recoveryFinishedAt;
             node.logs ??= [];
-            node.logs.push({ seq: ++run._logSeq, timestamp: now(), stream: 'system', text: '服务重启时任务仍未完成' });
+            const log = { seq: ++run._logSeq, timestamp: recoveryFinishedAt, stream: 'system', text: recoveryMessage };
+            node.logs.push(log);
+            await this.emit(run, 'node_status', { runId: run.id, nodeId: node.id, status: node.status, attempt: node.attempt ?? 0, timestamp: recoveryFinishedAt, error: node.error, exitCode: node.exitCode ?? null, reused: Boolean(node.reused) });
+            await this.emit(run, 'node_log', { runId: run.id, nodeId: node.id, ...log });
           }
         }
-        await this.persist(run);
+        await this.emit(run, 'run_done', { runId: run.id, status: 'failed', finishedAt: recoveryFinishedAt });
       }
     }
   }

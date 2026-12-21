@@ -1,12 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-import { EventEmitter } from 'node:events';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { EventEmitter, once } from 'node:events';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { validateDag } from '../domain/dag.js';
 import { Scheduler } from '../engine/scheduler.js';
 import { RunManager } from '../engine/run-manager.js';
 import { ProcessRunner } from '../engine/process-runner.js';
 import { SseBroker } from '../api/sse.js';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
 function pipeline(id, nodes) {
   return { id, name: id, maxConcurrency: 1, nodes: nodes.map(node => ({ env: {}, timeoutMs: 100, retries: 0, dependsOn: [], ...node })) };
@@ -101,6 +107,89 @@ test('P1.8 restores persisted event history and serves events after Last-Event-I
   });
   await manager.init();
   assert.deepEqual(manager.eventsSince(runId, 1).map(event => event.id), [2, 3]);
+});
+
+test('P1.8 crash recovery replays persisted history over HTTP and closes terminal SSE', async () => {
+  const dataDir = await mkdtemp(path.join(tmpdir(), 'minici-p1-8-'));
+  const pipelinesDir = path.join(dataDir, 'pipelines');
+  const runsDir = path.join(dataDir, 'runs');
+  const runId = 'restart-http';
+  const pipelineDefinition = pipeline('restart-http-pipeline', [{ id: 'a', name: 'a', command: 'exit 0' }]);
+  const timestamp = new Date().toISOString();
+  const historicalLog = { seq: 1, timestamp, stream: 'stdout', text: 'before restart' };
+  await mkdir(pipelinesDir, { recursive: true });
+  await mkdir(runsDir, { recursive: true });
+  await writeFile(path.join(pipelinesDir, `${pipelineDefinition.id}.json`), JSON.stringify(pipelineDefinition));
+  await writeFile(path.join(runsDir, `${runId}.json`), JSON.stringify({
+    id: runId,
+    pipelineId: pipelineDefinition.id,
+    pipelineSnapshot: pipelineDefinition,
+    status: 'running',
+    createdAt: timestamp,
+    startedAt: timestamp,
+    finishedAt: null,
+    eventSeq: 2,
+    events: [
+      { id: 1, type: 'run_status', data: { runId, status: 'running', timestamp } },
+      { id: 2, type: 'node_log', data: { runId, nodeId: 'a', ...historicalLog } }
+    ],
+    nodes: [{ id: 'a', name: 'a', status: 'running', attempt: 1, startedAt: timestamp, finishedAt: null, logs: [historicalLog] }]
+  }));
+
+  const port = 32000 + Math.floor(Math.random() * 1000);
+  const server = spawn(process.execPath, [path.join(root, 'src/server.js')], {
+    cwd: root,
+    env: { ...process.env, MINICI_PORT: String(port), MINICI_DATA_DIR: dataDir, MINICI_REPO_ROOT: root },
+    stdio: ['ignore', 'ignore', 'pipe']
+  });
+  try {
+    let ready = false;
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      try {
+        const probe = await fetch(`http://127.0.0.1:${port}/api/runs/${runId}`);
+        if (probe.status === 200) { ready = true; break; }
+      } catch {}
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    assert.equal(ready, true, 'recovery server did not start');
+
+    const response = await fetch(`http://127.0.0.1:${port}/api/runs/${runId}/events`, { headers: { 'Last-Event-ID': '1' } });
+    assert.equal(response.status, 200);
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    const events = [];
+    let streamClosed = false;
+    for (;;) {
+      const result = await reader.read();
+      if (result.done) { streamClosed = true; break; }
+      buffer += decoder.decode(result.value, { stream: true });
+      const frames = buffer.split(/\r?\n\r?\n/);
+      buffer = frames.pop();
+      for (const frame of frames) {
+        const fields = Object.fromEntries(frame.split(/\r?\n/)
+          .map(line => line.match(/^([^:]+): ?(.*)$/))
+          .filter(Boolean)
+          .map(([, key, value]) => [key, value]));
+        if (fields.event && fields.data) events.push({ id: Number(fields.id), event: fields.event, data: JSON.parse(fields.data) });
+      }
+    }
+    assert.equal(streamClosed, true);
+    assert.ok(events.length > 0, `no SSE events received, trailing buffer: ${buffer}`);
+    const ids = events.map(event => event.id);
+    assert.deepEqual(ids, [...ids].sort((a, b) => a - b));
+    assert.equal(ids[0], 2);
+    assert.ok(events.some(event => event.id === 2 && event.event === 'node_log'));
+    const done = events.find(event => event.event === 'run_done');
+    assert.ok(done);
+    assert.equal(done.data.status, 'failed');
+  } finally {
+    if (server.exitCode === null) {
+      server.kill();
+      await Promise.race([once(server, 'exit'), new Promise(resolve => setTimeout(resolve, 1000))]);
+    }
+    await rm(dataDir, { recursive: true, force: true });
+  }
 });
 
 test('P1.9 bounded SSE queue pauses on backpressure and resumes after drain', () => {
