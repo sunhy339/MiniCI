@@ -5,7 +5,7 @@ const MAX_CLIENT_QUEUE = 1000;
 export class SseBroker extends EventEmitter {
   constructor(options = {}) {
     super();
-    this.historyLimit = options.historyLimit ?? 20000;
+    this.historyLimit = options.historyLimit ?? 0;
     this.clientQueueLimit = options.clientQueueLimit ?? MAX_CLIENT_QUEUE;
     this.runs = new Map();
     this.subscribers = new Map();
@@ -36,9 +36,9 @@ export class SseBroker extends EventEmitter {
     return (this.runs.get(runId)?.events ?? []).filter(frame => frame.id > afterId);
   }
 
-  subscribe(runId, response) {
+  subscribe(runId, response, options = {}) {
     const set = this.subscribers.get(runId) ?? new Set();
-    const client = this.createClient(response);
+    const client = this.createClient(response, options.paused === true);
     set.add(client);
     this.subscribers.set(runId, set);
     let removed = false;
@@ -47,17 +47,24 @@ export class SseBroker extends EventEmitter {
       removed = true;
       client.close();
       set.delete(client);
-      if (!set.size) this.subscribers.delete(runId);
+      if (!set.size) {
+        this.subscribers.delete(runId);
+        if (this.historyLimit === 0) this.runs.delete(runId);
+      }
     };
     response.once('close', remove);
     remove.send = client.send;
+    remove.setReady = client.setReady;
+    remove.waitForIdle = client.waitForIdle;
     return remove;
   }
 
-  createClient(response) {
+  createClient(response, paused = false) {
     const queue = [];
     let writing = false;
     let closed = false;
+    let ready = !paused;
+    let idleResolve = null;
     const onDrain = () => {
       writing = false;
       pump();
@@ -68,7 +75,10 @@ export class SseBroker extends EventEmitter {
       response.off('drain', onDrain);
     };
     const pump = () => {
-      if (closed || writing || !queue.length || response.writableEnded || response.destroyed) return;
+      if (!ready || closed || writing || !queue.length || response.writableEnded || response.destroyed) {
+        if (ready && !writing && !queue.length && idleResolve) { idleResolve(); idleResolve = null; }
+        return;
+      }
       const frame = queue.shift();
       writing = !writeSseFrame(response, frame);
       if (writing) response.once('drain', onDrain);
@@ -76,7 +86,7 @@ export class SseBroker extends EventEmitter {
     };
     const send = frame => {
       if (closed || response.writableEnded || response.destroyed) return;
-      if (writing || queue.length) {
+      if (!ready || writing || queue.length) {
         if (queue.length >= this.clientQueueLimit) queue.shift();
         queue.push(frame);
         return;
@@ -85,7 +95,12 @@ export class SseBroker extends EventEmitter {
       if (writing) response.once('drain', onDrain);
     };
     response.once('close', onClose);
-    return { send, close: onClose, queue };
+    const setReady = () => { ready = true; pump(); };
+    const waitForIdle = () => new Promise(resolve => {
+      if (ready && !writing && !queue.length) resolve();
+      else idleResolve = resolve;
+    });
+    return { send, close: onClose, queue, setReady, waitForIdle };
   }
 
   clear(runId) {

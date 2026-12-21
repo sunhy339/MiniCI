@@ -11,9 +11,9 @@
   <main class="layout">
     <aside class="panel pipelines"><div class="panel-title"><h2>流水线</h2><button id="new-pipeline">新建</button></div><div id="pipeline-list"></div></aside>
     <section class="workspace">
-      <section class="panel editor-panel"><div class="panel-title"><h2 id="editor-title">Pipeline JSON</h2><div><button id="save-pipeline">保存</button><button id="run-pipeline" disabled>触发运行</button></div></div><textarea id="pipeline-editor" spellcheck="false" aria-label="Pipeline JSON"></textarea><div id="editor-error" class="error" role="alert"></div></section>
+      <section class="panel editor-panel"><div class="panel-title"><h2 id="editor-title">Pipeline JSON</h2><div><button id="save-pipeline">保存</button><button id="delete-pipeline" disabled>删除</button><button id="run-pipeline" disabled>触发运行</button></div></div><textarea id="pipeline-editor" spellcheck="false" aria-label="Pipeline JSON"></textarea><div id="editor-error" class="error" role="alert"></div></section>
       <section class="panel"><div class="panel-title"><h2>最近运行</h2><button id="refresh-runs">刷新</button></div><div id="run-list"></div></section>
-      <section class="panel details"><div class="panel-title"><h2>运行详情</h2><div id="run-actions"></div></div><div id="run-summary" class="muted">选择一个运行查看详情</div><div id="dag" class="dag"></div></section>
+      <section class="panel details"><div class="panel-title"><h2>运行详情</h2><div id="run-actions"></div></div><div id="run-summary" class="muted">选择一个运行查看详情</div><div id="run-feedback" class="error" role="status"></div><div id="dag" class="dag"></div></section>
     </section>
   </main>
   <script type="module" src="/app.js"></script>

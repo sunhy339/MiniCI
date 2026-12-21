@@ -9,13 +9,16 @@ export class Scheduler {
     this.concurrency = concurrency;
     this.onUpdate = onUpdate;
     this.persistenceError = null;
+    this.controller = new AbortController();
   }
 
   async update(kind, node, log) {
+    if (this.persistenceError) throw this.persistenceError;
     try {
       await this.onUpdate(kind, node, log);
     } catch (error) {
       this.persistenceError ||= error;
+      this.controller.abort();
       throw error;
     }
   }
@@ -23,7 +26,13 @@ export class Scheduler {
   async run(run, { signal } = {}) {
     const nodes = run.nodes;
     const defs = new Map(run.pipelineSnapshot.nodes.map(node => [node.id, node]));
+    const nodeById = new Map(nodes.map(node => [node.id, node]));
     const active = new Map();
+    const abort = () => this.controller.abort();
+    if (signal) {
+      if (signal.aborted) this.controller.abort();
+      else signal.addEventListener('abort', abort, { once: true });
+    }
     const markPending = async status => {
       for (const node of nodes) {
         if (node.status !== 'pending') continue;
@@ -33,53 +42,60 @@ export class Scheduler {
       }
     };
 
-    while (!nodes.every(node => terminal.has(node.status))) {
-      if (signal?.aborted) await markPending('cancelled');
-      if (!signal?.aborted && !this.persistenceError) {
-        for (const node of nodes) {
-          if (node.status !== 'pending') continue;
-          const dependencies = (node.dependsOn || []).map(id => nodes.find(item => item.id === id));
-          if (dependencies.some(dep => ['failed', 'skipped', 'cancelled'].includes(dep?.status))) {
-            node.status = 'skipped';
-            node.finishedAt = now();
-            node.error = 'dependency failed';
-            try { await this.update('node', node); } catch { break; }
-            continue;
-          }
-          if (active.size >= this.concurrency || !dependencies.every(dep => dep?.status === 'succeeded')) continue;
-          const task = this.executeNode(run, node, defs.get(node.id), signal)
-            .catch(async error => {
-              if (!this.persistenceError) {
-                node.status = 'failed';
-                node.error = error.message;
-                node.finishedAt = now();
-                try { await this.update('node', node); } catch {}
-              }
-            })
-            .then(() => { active.delete(node.id); });
-          active.set(node.id, task);
-        }
-      }
-      if (this.persistenceError) {
-        run.error = `持久化失败: ${this.persistenceError.message}`;
-        await Promise.all(active.values());
-        for (const node of nodes) {
-          if (!terminal.has(node.status)) {
-            node.status = 'failed';
-            node.error = run.error;
-            node.finishedAt = now();
+    try {
+      while (!nodes.every(node => terminal.has(node.status))) {
+        if (this.persistenceError) {
+          this.controller.abort();
+        } else if (this.controller.signal.aborted) {
+          await markPending(signal?.aborted ? 'cancelled' : 'failed');
+        } else {
+          for (const node of nodes) {
+            if (node.status !== 'pending' || active.size >= this.concurrency || this.persistenceError) continue;
+            const dependencies = (node.dependsOn || []).map(id => nodeById.get(id));
+            if (dependencies.some(dep => ['failed', 'skipped', 'cancelled'].includes(dep?.status))) {
+              node.status = 'skipped';
+              node.finishedAt = now();
+              node.error = 'dependency failed';
+              try { await this.update('node', node); } catch { break; }
+              continue;
+            }
+            if (!dependencies.every(dep => dep?.status === 'succeeded')) continue;
+            const task = this.executeNode(run, node, defs.get(node.id), this.controller.signal)
+              .catch(async error => {
+                if (!this.persistenceError) {
+                  node.status = 'failed';
+                  node.error = error.message;
+                  node.finishedAt = now();
+                  try { await this.update('node', node); } catch {}
+                }
+              })
+              .finally(() => active.delete(node.id));
+            active.set(node.id, task);
           }
         }
-        break;
+        if (this.persistenceError) {
+          run.error = `持久化失败: ${this.persistenceError.message}`;
+          this.controller.abort();
+          await Promise.allSettled(active.values());
+          for (const node of nodes) {
+            if (!terminal.has(node.status)) {
+              node.status = 'failed';
+              node.error = run.error;
+              node.finishedAt = now();
+            }
+          }
+          break;
+        }
+        if (active.size) await Promise.race(active.values());
+        else if (nodes.some(node => node.status === 'pending')) await markPending(this.controller.signal.aborted ? (signal?.aborted ? 'cancelled' : 'failed') : 'skipped');
       }
-      if (active.size) await Promise.race(active.values());
-      else if (nodes.some(node => node.status === 'pending')) {
-        await markPending(signal?.aborted ? 'cancelled' : 'skipped');
-      }
+      if (active.size) await Promise.allSettled(active.values());
+      if (this.persistenceError) return 'failed';
+      if (nodes.every(node => node.status === 'succeeded')) return 'succeeded';
+      return signal?.aborted || nodes.some(node => node.status === 'cancelled') ? 'cancelled' : 'failed';
+    } finally {
+      signal?.removeEventListener('abort', abort);
     }
-    if (active.size) await Promise.all(active.values());
-    if (signal?.aborted || nodes.some(node => node.status === 'cancelled')) return 'cancelled';
-    return this.persistenceError || nodes.some(node => node.status === 'failed') ? 'failed' : nodes.every(node => node.status === 'succeeded') ? 'succeeded' : 'failed';
   }
 
   async executeNode(run, record, definition, signal) {

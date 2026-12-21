@@ -1,26 +1,40 @@
 import { spawn } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 
-const MAX_LOGS = 10000;
-const MAX_BYTES = 2 * 1024 * 1024;
+const TERMINATE_TIMEOUT = 5000;
 
-function waitForClose(child) {
+function waitForClose(child, timeout = TERMINATE_TIMEOUT) {
   if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
-  return new Promise(resolve => child.once('close', resolve));
+  return new Promise(resolve => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      child.off('close', finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, timeout);
+    child.once('close', finish);
+  });
 }
 
 async function terminate(child) {
+  if (child.exitCode !== null || child.signalCode !== null) return;
   const close = waitForClose(child);
   if (process.platform === 'win32' && child.pid) {
     await new Promise(resolve => {
       let killer;
+      let done = false;
+      let killTimer;
+      const finish = () => { if (!done) { done = true; clearTimeout(killTimer); resolve(); } };
       try {
         killer = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
-        killer.once('error', resolve);
-        killer.once('close', resolve);
-      } catch {
-        resolve();
-      }
+        killer.once('error', finish);
+        killer.once('close', finish);
+        killTimer = setTimeout(finish, TERMINATE_TIMEOUT);
+        killTimer.unref?.();
+      } catch { finish(); }
     });
   }
   try { child.kill(); } catch {}
@@ -38,7 +52,7 @@ export class ProcessRunner {
       const result = await this.runAttempt(node, attempt, { onLog, signal });
       last = result;
       if (result.status === 'succeeded' || result.status === 'cancelled') return result;
-      if (attempt <= node.retries) onLog({ stream: 'system', text: `attempt ${attempt} failed, retrying (${attempt}/${node.retries})` });
+      if (attempt <= node.retries) await onLog({ stream: 'system', text: `attempt ${attempt} failed, retrying (${attempt}/${node.retries})` });
     }
     return last;
   }
@@ -47,48 +61,91 @@ export class ProcessRunner {
     return new Promise(resolve => {
       let child;
       let settled = false;
-      const callbackPromises = [];
       let timedOut = false;
       let cancelled = false;
+      let spawnError = null;
       let terminationPromise = null;
+      let logError = null;
+      let logChain = Promise.resolve();
+      let timer;
       const decoders = { stdout: new StringDecoder('utf8'), stderr: new StringDecoder('utf8') };
       const pending = { stdout: '', stderr: '' };
-      const emit = (stream, text) => { if (text) callbackPromises.push(Promise.resolve(onLog({ stream, text }))); };
-      const flush = stream => { const rest = decoders[stream].end(); if (rest) pending[stream] += rest; if (pending[stream]) { emit(stream, pending[stream]); pending[stream] = ''; } };
+
+      const enqueueLog = (stream, text) => {
+        if (!text) return;
+        logChain = logChain.then(() => Promise.resolve(onLog({ stream, text }))).catch(error => {
+          logError ||= error;
+        });
+      };
+      const flush = stream => {
+        const rest = decoders[stream].end();
+        if (rest) pending[stream] += rest;
+        if (pending[stream]) {
+          enqueueLog(stream, pending[stream]);
+          pending[stream] = '';
+        }
+      };
+      const requestTermination = () => {
+        if (!child) return Promise.resolve();
+        if (!terminationPromise) terminationPromise = terminate(child).catch(error => { logError ||= error; });
+        return terminationPromise;
+      };
+      const abort = () => {
+        if (!child || child.exitCode !== null || child.signalCode !== null || settled) return;
+        cancelled = true;
+        void requestTermination();
+      };
+      const finish = async (code, sig) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', abort);
+        flush('stdout');
+        flush('stderr');
+        if (terminationPromise) await terminationPromise;
+        else if (child && child.exitCode === null && child.signalCode === null) await requestTermination();
+        enqueueLog('system', `attempt ${attempt} exited with code ${code ?? 'unknown'}${sig ? ` (${sig})` : ''}`);
+        await logChain;
+        const error = logError?.message || spawnError?.message || (
+          cancelled ? 'cancelled' : timedOut ? `timeout after ${node.timeoutMs}ms` : code === 0 ? null : `process exited with code ${code ?? 'unknown'}${sig ? ` (${sig})` : ''}`
+        );
+        const status = logError ? 'failed' : cancelled ? 'cancelled' : timedOut || code !== 0 || spawnError ? 'failed' : 'succeeded';
+        resolve({ status, attempt, exitCode: code ?? null, error });
+      };
+
       try {
         child = spawn(node.command, [], { shell: true, cwd: this.repoRoot, env: { ...process.env, ...node.env }, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-      } catch (error) { resolve({ status: 'failed', attempt, exitCode: null, error: error.message }); return; }
-       const requestTermination = () => {
-         if (!terminationPromise) terminationPromise = terminate(child).catch(() => {});
-         return terminationPromise;
-       };
-       const abort = () => { cancelled = true; requestTermination(); };
-      if (signal) { if (signal.aborted) abort(); else signal.addEventListener('abort', abort, { once: true }); }
+      } catch (error) {
+        spawnError = error;
+        resolve({ status: 'failed', attempt, exitCode: null, error: error.message });
+        return;
+      }
+      signal?.addEventListener('abort', abort, { once: true });
       for (const stream of ['stdout', 'stderr']) {
         child[stream].on('data', chunk => {
           pending[stream] += decoders[stream].write(chunk);
-          const lines = pending[stream].split(/\r?\n/); pending[stream] = lines.pop();
-          for (const line of lines) emit(stream, line);
+          const lines = pending[stream].split(/\r?\n/);
+          pending[stream] = lines.pop();
+          for (const line of lines) enqueueLog(stream, line);
         });
       }
-       const timer = setTimeout(() => {
-         timedOut = true;
-         callbackPromises.push(Promise.resolve(onLog({ stream: 'system', text: `timeout after ${node.timeoutMs}ms` })));
-         requestTermination();
-       }, node.timeoutMs);
-      child.on('error', error => { if (settled) return; callbackPromises.push(Promise.resolve(onLog({ stream: 'system', text: `process error: ${error.message}` }))); });
-       child.on('close', async (code, sig) => {
-         if (settled) return;
-         settled = true;
-         clearTimeout(timer);
-         if (signal) signal.removeEventListener('abort', abort);
-         await terminationPromise;
-         flush('stdout'); flush('stderr');
-         callbackPromises.push(Promise.resolve(onLog({ stream: 'system', text: `attempt ${attempt} exited with code ${code ?? 'unknown'}${sig ? ` (${sig})` : ''}` })));
-         const result = cancelled ? { status: 'cancelled', attempt, exitCode: code, error: 'cancelled' } : timedOut ? { status: 'failed', attempt, exitCode: code, error: `timeout after ${node.timeoutMs}ms` } : code === 0 ? { status: 'succeeded', attempt, exitCode: code, error: null } : { status: 'failed', attempt, exitCode: code, error: `process exited with code ${code ?? 'unknown'}${sig ? ` (${sig})` : ''}` };
-         Promise.all(callbackPromises).then(() => resolve(result));
-       });
+      timer = setTimeout(() => {
+        if (settled) return;
+        timedOut = true;
+        enqueueLog('system', `timeout after ${node.timeoutMs}ms`);
+        void requestTermination();
+      }, node.timeoutMs);
+      child.once('error', error => {
+        if (settled) return;
+        spawnError ||= error;
+        enqueueLog('system', `process error: ${error.message}`);
+        void requestTermination();
+        setTimeout(() => { if (!settled) void finish(child.exitCode, child.signalCode); }, TERMINATE_TIMEOUT);
+      });
+      child.once('close', (code, sig) => { void finish(code, sig); });
+      if (signal?.aborted) abort();
     });
   }
 }
+
 export default ProcessRunner;
