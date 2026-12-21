@@ -9,7 +9,9 @@ const ID = /^[a-zA-Z0-9_-]+$/;
 function apiError(code, message, details) {
   const error = { code, message };
   if (details !== undefined) error.details = details;
-  return Object.assign(new Error(message), { status: code === 'NOT_FOUND' ? 404 : code === 'CONFLICT' ? 409 : 400, apiError: error });
+  const conflictCodes = new Set(['CONFLICT', 'PIPELINE_IN_USE', 'RUN_TERMINAL', 'RUN_NOT_FAILED', 'NOTHING_TO_RETRY']);
+  const status = code === 'NOT_FOUND' ? 404 : conflictCodes.has(code) ? 409 : code === 'BODY_TOO_LARGE' ? 413 : 400;
+  return Object.assign(new Error(message), { status, apiError: error });
 }
 
 function sendJson(response, status, value) {
@@ -84,7 +86,12 @@ export function createRouter({ manager, broker, publicDir = path.resolve('src/pu
       }
       if (['succeeded', 'failed', 'cancelled'].includes(snapshot.status)) frames.push({ event: 'run_done', data: { runId, status: snapshot.status, finishedAt: snapshot.finishedAt, replay: after > 0 } });
       for (const frame of frames) send(broker?.publish ? broker.publish(runId, frame.event, frame.data) : { id: 0, ...frame });
+      if (['succeeded', 'failed', 'cancelled'].includes(snapshot.status)) {
+        response.end();
+        return;
+      }
     }
+    subscribeManager?.(runId);
     const remove = broker?.subscribe(runId, { send, once: (event, callback) => response.once(event, callback) });
     const heartbeat = setInterval(() => { if (!response.writableEnded) response.write(': ping\n\n'); }, 15000);
     request.on('close', () => { clearInterval(heartbeat); remove?.(); });
@@ -141,6 +148,14 @@ export function createRouter({ manager, broker, publicDir = path.resolve('src/pu
         }
       }
       throw apiError('NOT_FOUND', 'Resource not found');
-    } catch (error) { sendError(response, error); }
+    } catch (error) {
+      if (!error.status && ['VALIDATION_ERROR', 'INVALID_PIPELINE', 'DAG_ERROR'].includes(error.code)) {
+        error.status = 400;
+        error.apiError = { code: error.code, message: error.message, ...(error.details === undefined ? {} : { details: error.details }) };
+      } else if (!error.status && ['PIPELINE_IN_USE', 'RUN_TERMINAL', 'RUN_NOT_FAILED', 'NOTHING_TO_RETRY'].includes(error.code)) {
+        error.status = 409; error.apiError = { code: error.code, message: error.message };
+      }
+      sendError(response, error);
+    }
   };
 }

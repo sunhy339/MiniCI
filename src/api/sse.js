@@ -55,7 +55,7 @@ export class SseBroker extends EventEmitter {
 
 export function writeSseFrame(response, frame) {
   const payload = JSON.stringify(frame.data);
-  response.write(`id: ${frame.id}\nevent: ${frame.event}\ndata: ${payload}\n\n`);
+  response.write(`id:${frame.id}\nevent:${frame.event}\ndata:${payload}\n\n`);
 }
 
 export function parseLastEventId(request) {

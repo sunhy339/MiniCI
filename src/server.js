@@ -11,17 +11,22 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 export async function createServer(options = {}) {
   const config = options.config ?? (typeof createConfig === 'function' ? createConfig({ repoRoot: root }) : { repoRoot: root, port: Number(process.env.MINICI_PORT) || 3000, maxConcurrency: Number(process.env.MINICI_MAX_CONCURRENCY) || 2 });
-  const store = options.store ?? new JsonStore(config);
-  if (typeof store.init === 'function') await store.init();
-  const manager = options.manager ?? new RunManager({ ...config, store });
+  const store = options.store ?? null;
+  const manager = options.manager ?? new RunManager({
+    config,
+    pipelinesStore: store?.pipelinesStore,
+    runsStore: store?.runsStore
+  });
   if (typeof manager.init === 'function') await manager.init();
   const broker = options.broker ?? new SseBroker();
   const publish = (runId, event, data) => broker.publish(runId, event, data);
-  if (typeof manager.on === 'function') {
-    manager.on('event', (runId, event, data) => publish(runId, event, data));
-    manager.on('run_event', (runId, event, data) => publish(runId, event, data));
-  }
-  const handler = createRouter({ manager, broker, publicDir: path.join(root, 'src', 'public') });
+  const subscriptions = new Map();
+  const subscribeManager = (runId) => {
+    if (subscriptions.has(runId)) return;
+    const unsubscribe = manager.subscribe?.(runId, (frame) => publish(runId, frame.type ?? frame.event, frame.data));
+    if (unsubscribe) subscriptions.set(runId, unsubscribe);
+  };
+  const handler = createRouter({ manager, broker, subscribeManager, publicDir: path.join(root, 'src', 'public') });
   const server = http.createServer((request, response) => {
     Promise.resolve(handler(request, response)).catch((error) => {
       if (!response.headersSent) {

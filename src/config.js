@@ -12,15 +12,19 @@ function positiveInt(value, fallback, min, max) {
 export function getConfig(overrides = {}) {
   const port = positiveInt(overrides.port ?? process.env.MINICI_PORT, 3000, 1, 65535);
   const maxConcurrency = positiveInt(overrides.maxConcurrency ?? process.env.MINICI_MAX_CONCURRENCY, 2, 1, 32);
+  const root = overrides.repoRoot ? path.resolve(overrides.repoRoot) : (process.env.MINICI_REPO_ROOT ? path.resolve(process.env.MINICI_REPO_ROOT) : repoRoot);
+  const dataDir = overrides.dataDir ? path.resolve(overrides.dataDir) : (process.env.MINICI_DATA_DIR ? path.resolve(process.env.MINICI_DATA_DIR) : path.join(root, 'data'));
   return {
     port,
     maxConcurrency,
-    repoRoot: overrides.repoRoot ? path.resolve(overrides.repoRoot) : repoRoot,
-    dataDir: overrides.dataDir ? path.resolve(overrides.dataDir) : path.join(repoRoot, 'data'),
-    pipelinesDir: overrides.pipelinesDir ? path.resolve(overrides.pipelinesDir) : path.join(repoRoot, 'data', 'pipelines'),
-    runsDir: overrides.runsDir ? path.resolve(overrides.runsDir) : path.join(repoRoot, 'data', 'runs')
+    repoRoot: root,
+    dataDir,
+    pipelinesDir: overrides.pipelinesDir ? path.resolve(overrides.pipelinesDir) : path.join(dataDir, 'pipelines'),
+    runsDir: overrides.runsDir ? path.resolve(overrides.runsDir) : path.join(dataDir, 'runs')
   };
 }
+
+export const createConfig = getConfig;
 
 export const config = getConfig();
 export default config;

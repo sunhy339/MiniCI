@@ -3,8 +3,8 @@ export function validateDag(pipeline) {
   const byId = new Map(nodes.map(node => [node.id, node]));
   for (const node of nodes) {
     for (const dep of node.dependsOn) {
-      if (!byId.has(dep)) throw new Error(`Missing dependency: ${node.id} -> ${dep}`);
-      if (dep === node.id) throw new Error(`Node ${node.id} cannot depend on itself`);
+      if (!byId.has(dep)) { const error = new Error(`Missing dependency: ${node.id} -> ${dep}`); error.code = 'VALIDATION_ERROR'; throw error; }
+      if (dep === node.id) { const error = new Error(`Node ${node.id} cannot depend on itself`); error.code = 'VALIDATION_ERROR'; throw error; }
     }
   }
   const color = new Map(nodes.map(node => [node.id, 0]));
@@ -15,7 +15,7 @@ export function validateDag(pipeline) {
     for (const dep of node.dependsOn) {
       if (color.get(dep) === 1) {
         const start = stack.indexOf(dep);
-        throw new Error(`DAG cycle: ${stack.slice(start).concat(dep).join(' -> ')}`);
+        const error = new Error(`DAG cycle: ${stack.slice(start).concat(dep).join(' -> ')}`); error.code = 'VALIDATION_ERROR'; throw error;
       }
       if (color.get(dep) === 0) visit(dep);
     }
